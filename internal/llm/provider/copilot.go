@@ -352,6 +352,10 @@ func (c *copilotClient) send(ctx context.Context, messages []message.Message, to
 			return nil, retryErr
 		}
 
+		if len(copilotResponse.Choices) == 0 {
+			return nil, fmt.Errorf("provider returned an empty response (no choices)")
+		}
+
 		content := ""
 		if copilotResponse.Choices[0].Message.Content != "" {
 			content = copilotResponse.Choices[0].Message.Content
@@ -471,16 +475,23 @@ func (c *copilotClient) stream(ctx context.Context, messages []message.Message, 
 								}
 							}
 						}
-						if choice.FinishReason == "tool_calls" {
-							msgToolCalls = append(msgToolCalls, currentToolCall)
+					if choice.FinishReason == "tool_calls" {
+						msgToolCalls = append(msgToolCalls, currentToolCall)
+						if len(acc.ChatCompletion.Choices) > 0 {
 							acc.ChatCompletion.Choices[0].Message.ToolCalls = msgToolCalls
 						}
+					}
 					}
 				}
 			}
 
 			err := copilotStream.Err()
 			if err == nil || errors.Is(err, io.EOF) {
+				if len(acc.ChatCompletion.Choices) == 0 {
+					eventChan <- ProviderEvent{Type: EventError, Error: fmt.Errorf("provider returned an empty response (no choices)")}
+					close(eventChan)
+					return
+				}
 				if cfg.Debug {
 					respFilepath := logging.WriteChatResponseJson(sessionId, requestSeqId, acc.ChatCompletion)
 					logging.Debug("Chat completion response", "filepath", respFilepath)
