@@ -278,7 +278,6 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		return modelList[i].Name < modelList[j].Name
 	})
 
-	active := s.app.CoderAgent.Model()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"busy":       busy,
 		"model":      modelInfo{ID: string(active.ID), Name: active.Name, Provider: string(active.Provider)},
