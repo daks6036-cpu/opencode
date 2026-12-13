@@ -1,0 +1,62 @@
+name: preview-build
+
+# Builds the full repo binary and publishes it as a git blob,
+# advertising the blob SHA via a commit status so it can be
+# fetched through api.github.com (no release assets needed).
+
+on:
+  push:
+    branches:
+      - arena/ad81f688-opencode
+    paths:
+      - ".github/workflows/preview-build.yml"
+
+concurrency: ${{ github.workflow }}-${{ github.ref }}
+
+permissions:
+  contents: write
+  statuses: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Build full binary
+        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o opencode-bin .
+
+      - name: Sanity check
+        run: ./opencode-bin -v && ./opencode-bin --help | head -20
+
+      - name: Upload binary as git blob
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gzip -9 -c opencode-bin > opencode-bin.gz
+          SZ=$(stat -c%s opencode-bin.gz)
+          B64=$(base64 -w0 opencode-bin.gz)
+          printf '{"content":"%s","encoding":"base64"}' "$B64" > blob.json
+          RESP=$(curl -sS -X POST \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/git/blobs" \
+            --data-binary @blob.json)
+          SHA=$(echo "$RESP" | jq -r .sha)
+          if [ -z "$SHA" ] || [ "$SHA" = "null" ]; then
+            echo "blob upload failed: $RESP"
+            exit 1
+          fi
+          echo "blob=${SHA} gz=${SZ}"
+          curl -sS -X POST \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/statuses/${{ github.sha }}" \
+            -d "{\"state\":\"success\",\"context\":\"preview-build\",\"description\":\"blob=${SHA} gz=${SZ}\"}"
