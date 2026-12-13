@@ -203,8 +203,9 @@ func currentCoderModel() models.ModelID {
 	return cfg.Agents[config.AgentCoder].Model
 }
 
-// refreshAgentLocked rebuilds the coder agent so it picks up new provider
-// keys / model selection. Caller must hold s.mu.
+// refreshAgentLocked rebuilds the coder agent (coder, title, and
+// summarizer providers) so it picks up new provider keys and a pending
+// model switch. Caller must hold s.mu.
 func (s *Server) refreshAgentLocked() {
 	if !s.keysDirty.Load() {
 		return
@@ -216,7 +217,12 @@ func (s *Server) refreshAgentLocked() {
 	if target == "" {
 		return
 	}
-	if _, err := s.app.CoderAgent.Update(config.AgentCoder, target); err != nil {
+	if target != currentCoderModel() {
+		if err := config.UpdateAgentModel(config.AgentCoder, target); err != nil {
+			return // stays dirty; retried on the next request
+		}
+	}
+	if err := s.app.RefreshCoderAgent(); err != nil {
 		return // stays dirty; retried on the next request
 	}
 	s.keysDirty.Store(false)
@@ -226,6 +232,11 @@ func (s *Server) refreshAgentLocked() {
 // ---------- request handlers ----------
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	active := s.app.CoderAgent.Model()
+	busy := s.app.CoderAgent.IsBusy()
+	s.mu.Unlock()
+
 	cfg := config.Get()
 	providers := make([]providerInfo, 0, len(knownProviders))
 	for _, kp := range knownProviders {
@@ -269,7 +280,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 
 	active := s.app.CoderAgent.Model()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"busy":       s.app.CoderAgent.IsBusy(),
+		"busy":       busy,
 		"model":      modelInfo{ID: string(active.ID), Name: active.Name, Provider: string(active.Provider)},
 		"coderModel": string(currentCoderModel()),
 		"providers":  providers,
@@ -336,7 +347,9 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "session not found")
 		return
 	}
+	s.mu.Lock()
 	s.app.CoderAgent.Cancel(sess.ID)
+	s.mu.Unlock()
 	if err := s.app.Messages.DeleteSessionMessages(r.Context(), sess.ID); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -397,12 +410,15 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	for _, m := range msgs {
 		views = append(views, viewMessage(m))
 	}
+	s.mu.Lock()
+	sessionBusy := s.app.CoderAgent.IsSessionBusy(id)
+	s.mu.Unlock()
 	resp := map[string]any{
 		"messages": views,
-		"busy":     s.app.CoderAgent.IsSessionBusy(id),
+		"busy":     sessionBusy,
 	}
 	if ev, ok := s.lastErrors.Load(id); ok {
-		if !s.app.CoderAgent.IsSessionBusy(id) {
+		if !sessionBusy {
 			resp["error"] = ev.(string)
 		}
 	}
@@ -491,7 +507,9 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
+	s.mu.Lock()
 	s.app.CoderAgent.Cancel(req.SessionID)
+	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

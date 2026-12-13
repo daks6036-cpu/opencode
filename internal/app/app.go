@@ -160,6 +160,32 @@ func (a *App) RunNonInteractive(ctx context.Context, prompt string, outputFormat
 	return nil
 }
 
+// RefreshCoderAgent rebuilds the coder agent from the current config so it
+// picks up newly saved provider API keys for the coder, title, and
+// summarizer providers. It must not be called while a request is running.
+func (app *App) RefreshCoderAgent() error {
+	if app.CoderAgent.IsBusy() {
+		return agent.ErrSessionBusy
+	}
+	newAgent, err := agent.NewAgent(
+		config.AgentCoder,
+		app.Sessions,
+		app.Messages,
+		agent.CoderAgentTools(
+			app.Permissions,
+			app.Sessions,
+			app.Messages,
+			app.History,
+			app.LSPClients,
+		),
+	)
+	if err != nil {
+		return err
+	}
+	app.CoderAgent = newAgent
+	return nil
+}
+
 // Shutdown performs a clean shutdown of the application
 func (app *App) Shutdown() {
 	// Cancel all watcher goroutines
